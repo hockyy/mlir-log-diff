@@ -1,0 +1,234 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>IR Dump Diff Viewer</title>
+    <link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}">
+</head>
+<body>
+    <header>
+        <h1>IR Dump Diff Viewer</h1>
+        <div class="header-actions">
+            <button id="compare-btn" class="compare-btn" onclick="runDiff()" disabled>
+                Compare Selected Passes
+            </button>
+            <span id="compare-status" class="compare-status"></span>
+        </div>
+    </header>
+    
+    <main>
+        <!-- Left Sidebar -->
+        <aside class="sidebar left-sidebar">
+            <div class="sidebar-header">
+                <h3>Left File</h3>
+                <div class="file-upload">
+                    <input type="file" id="left-file" accept=".log,.txt,.mlir" hidden>
+                    <button class="upload-btn" onclick="document.getElementById('left-file').click()">
+                        Select File
+                    </button>
+                    <span class="filename" id="left-filename">No file selected</span>
+                </div>
+            </div>
+            <div class="pass-list" id="left-passes">
+                <p class="placeholder">Upload a file to see passes</p>
+            </div>
+        </aside>
+        
+        <!-- Left Content Display -->
+        <section class="content-panel left-panel">
+            <div class="panel-header">
+                <span class="pass-title" id="left-title">Select a pass from the sidebar</span>
+            </div>
+            <div class="code-display" id="left-content"></div>
+        </section>
+        
+        <!-- Right Content Display -->
+        <section class="content-panel right-panel">
+            <div class="panel-header">
+                <span class="pass-title" id="right-title">Select a pass from the sidebar</span>
+            </div>
+            <div class="code-display" id="right-content"></div>
+        </section>
+        
+        <!-- Right Sidebar -->
+        <aside class="sidebar right-sidebar">
+            <div class="sidebar-header">
+                <h3>Right File</h3>
+                <div class="file-upload">
+                    <input type="file" id="right-file" accept=".log,.txt,.mlir" hidden>
+                    <button class="upload-btn" onclick="document.getElementById('right-file').click()">
+                        Select File
+                    </button>
+                    <span class="filename" id="right-filename">No file selected</span>
+                </div>
+            </div>
+            <div class="pass-list" id="right-passes">
+                <p class="placeholder">Upload a file to see passes</p>
+            </div>
+        </aside>
+    </main>
+    
+    <script>
+        // Track selected passes
+        let selectedPasses = { left: null, right: null };
+        
+        // File upload handlers
+        document.getElementById('left-file').addEventListener('change', (e) => uploadFile(e, 'left'));
+        document.getElementById('right-file').addEventListener('change', (e) => uploadFile(e, 'right'));
+        
+        async function uploadFile(event, side) {
+            const file = event.target.files[0];
+            if (!file) return;
+            
+            const formData = new FormData();
+            formData.append('file', file);
+            formData.append('side', side);
+            
+            try {
+                const response = await fetch('/upload', {
+                    method: 'POST',
+                    body: formData
+                });
+                
+                const data = await response.json();
+                
+                if (data.success) {
+                    document.getElementById(`${side}-filename`).textContent = data.filename;
+                    renderPassList(side, data.passes);
+                    selectedPasses[side] = null;
+                    updateCompareButton();
+                } else {
+                    alert('Error: ' + data.error);
+                }
+            } catch (err) {
+                alert('Upload failed: ' + err.message);
+            }
+        }
+        
+        function renderPassList(side, passes) {
+            const container = document.getElementById(`${side}-passes`);
+            
+            if (passes.length === 0) {
+                container.innerHTML = '<p class="placeholder">No passes found in file</p>';
+                return;
+            }
+            
+            container.innerHTML = passes.map((pass, index) => `
+                <div class="pass-item" data-index="${index}" data-side="${side}" onclick="selectPass('${side}', ${index}, this)">
+                    <span class="pass-number">${index + 1}</span>
+                    <span class="pass-name" title="${escapeHtml(pass.title)}">${escapeHtml(pass.name)}</span>
+                </div>
+            `).join('');
+        }
+        
+        function escapeHtml(text) {
+            const div = document.createElement('div');
+            div.textContent = text;
+            return div.innerHTML;
+        }
+        
+        function selectPass(side, index, element) {
+            // Update active state
+            const container = document.getElementById(`${side}-passes`);
+            container.querySelectorAll('.pass-item').forEach(item => item.classList.remove('active'));
+            element.classList.add('active');
+            
+            selectedPasses[side] = index;
+            updateCompareButton();
+            
+            // Auto-run diff if both sides selected
+            if (selectedPasses.left !== null && selectedPasses.right !== null) {
+                runDiff();
+            }
+        }
+        
+        function updateCompareButton() {
+            const btn = document.getElementById('compare-btn');
+            const status = document.getElementById('compare-status');
+            
+            if (selectedPasses.left !== null && selectedPasses.right !== null) {
+                btn.disabled = false;
+                status.textContent = `Comparing pass ${selectedPasses.left + 1} vs ${selectedPasses.right + 1}`;
+            } else {
+                btn.disabled = true;
+                if (selectedPasses.left === null && selectedPasses.right === null) {
+                    status.textContent = 'Select passes from both sidebars';
+                } else if (selectedPasses.left === null) {
+                    status.textContent = 'Select a pass from the left sidebar';
+                } else {
+                    status.textContent = 'Select a pass from the right sidebar';
+                }
+            }
+        }
+        
+        async function runDiff() {
+            if (selectedPasses.left === null || selectedPasses.right === null) return;
+            
+            const status = document.getElementById('compare-status');
+            status.textContent = 'Computing diff...';
+            
+            try {
+                const response = await fetch(
+                    `/diff?left_index=${selectedPasses.left}&right_index=${selectedPasses.right}`
+                );
+                const data = await response.json();
+                
+                if (data.error) {
+                    alert('Error: ' + data.error);
+                    status.textContent = 'Diff failed';
+                    return;
+                }
+                
+                document.getElementById('left-title').textContent = data.left_title;
+                document.getElementById('right-title').textContent = data.right_title;
+                
+                renderDiff('left', data.diff.left);
+                renderDiff('right', data.diff.right);
+                
+                status.textContent = `Showing diff: pass ${selectedPasses.left + 1} vs ${selectedPasses.right + 1}`;
+            } catch (err) {
+                alert('Failed to compute diff: ' + err.message);
+                status.textContent = 'Diff failed';
+            }
+        }
+        
+        function renderDiff(side, lines) {
+            const container = document.getElementById(`${side}-content`);
+            
+            const html = lines.map((line, idx) => {
+                const lineNum = idx + 1;
+                const content = line.html ? line.content : escapeHtml(line.content);
+                return `<div class="diff-line ${line.type}"><span class="line-num">${lineNum}</span><span class="line-content">${content || '&nbsp;'}</span></div>`;
+            }).join('');
+            
+            container.innerHTML = html;
+        }
+        
+        // Sync scroll between panels
+        const leftPanel = document.querySelector('.left-panel .code-display');
+        const rightPanel = document.querySelector('.right-panel .code-display');
+        
+        let isSyncingScroll = false;
+        
+        leftPanel.addEventListener('scroll', () => {
+            if (isSyncingScroll) return;
+            isSyncingScroll = true;
+            rightPanel.scrollTop = leftPanel.scrollTop;
+            rightPanel.scrollLeft = leftPanel.scrollLeft;
+            isSyncingScroll = false;
+        });
+        
+        rightPanel.addEventListener('scroll', () => {
+            if (isSyncingScroll) return;
+            isSyncingScroll = true;
+            leftPanel.scrollTop = rightPanel.scrollTop;
+            leftPanel.scrollLeft = rightPanel.scrollLeft;
+            isSyncingScroll = false;
+        });
+        
+        // Initialize
+        updateCompareButton();
+    </script>
+</body>
+</html>
